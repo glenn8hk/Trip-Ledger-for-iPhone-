@@ -213,6 +213,7 @@ button.small { width: auto; padding: 8px 14px; font-size: 14px; }
         <div class="balance-label">剩餘</div>
         <div class="balance-amount" id="balance-thb">0 THB</div>
         <div class="balance-sub" id="balance-hkd">≈ 0 HKD</div>
+        <div class="balance-sub" id="balance-cash" style="margin-top:6px;"></div>
       </div>
       <div class="section">
         <div id="expense-list"></div>
@@ -245,6 +246,9 @@ button.small { width: auto; padding: 8px 14px; font-size: 14px; }
         <div class="section-title">我的行程</div>
         <div id="trip-list"></div>
         <button class="primary" id="new-trip-btn" style="margin-top:16px;">新行程</button>
+        <button class="secondary" id="export-backup-btn" style="margin-top:8px;">匯出備份</button>
+        <button class="secondary" id="import-backup-btn" style="margin-top:8px;">匯入備份</button>
+        <input id="import-backup-file" type="file" accept="application/json,.json" style="display:none">
       </div>
     </div>
   </div>
@@ -273,6 +277,7 @@ function load() {
       state.currentTripId = data.currentTripId || (state.trips[0]?.id || null);
     }
   } catch (e) {}
+  normalizeTrips();
   if (state.trips.length === 0) createDefaultTrip();
   render();
 }
@@ -305,11 +310,34 @@ function formatDateDisplay(iso) {
   const dd = String(d.getDate()).padStart(2, '0');
   return `${dd}/${months[d.getMonth()]}/${d.getFullYear()}`;
 }
+function ymdLocal(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+function todayLocal() { return ymdLocal(new Date()); }
 function nextDay(iso) {
-  if (!iso) return new Date().toISOString().slice(0,10);
+  if (!iso) return todayLocal();
   const d = new Date(iso + 'T12:00:00');
   d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
+  return ymdLocal(d);
+}
+function tripCurrency(trip) { return (trip && trip.currency) || 'THB'; }
+function validAmount(n) { return Number.isFinite(n) && n > 0; }
+function isCashPayment(payment) { return String(payment || '') === 'Cash'; }
+function cashRemaining(trip) {
+  const total = trip.exchanges.reduce((s, e) => s + Number(e.thb || 0), 0);
+  const cashSpent = trip.expenses.reduce((s, e) => s + (isCashPayment(e.payment) ? Number(e.thb || 0) : 0), 0);
+  return total - cashSpent;
+}
+function normalizeTrips() {
+  state.trips.forEach(t => {
+    if (!Array.isArray(t.dates)) t.dates = [];
+    if (!Array.isArray(t.expenses)) t.expenses = [];
+    if (!Array.isArray(t.exchanges)) t.exchanges = [];
+    t.exchanges.forEach(ex => { if (!ex.id) ex.id = uid(); });
+  });
 }
 function enableMarquees() {
   document.querySelectorAll('.marquee-text').forEach(el => {
@@ -385,8 +413,26 @@ function renderLedger() {
   const rate = weightedRate(trip);
   document.getElementById('balance-thb').textContent = formatLocal(rem, trip.currency);
   document.getElementById('balance-hkd').textContent = rate ? formatHKD(rem * rate) : '未設定匯率';
+  const cashRem = cashRemaining(trip);
+  const cashEl = document.getElementById('balance-cash');
+  if (cashEl) {
+    cashEl.textContent = '剩餘現金（只扣 Cash） ' + formatLocal(cashRem, trip.currency) + (rate ? ' ' + formatHKD(cashRem * rate) : '');
+  }
   const list = document.getElementById('expense-list');
   const dayExpenses = trip.expenses.filter(e => e.date === state.currentDate);
+  const oldDel = document.getElementById('delete-day-btn');
+  if (oldDel) oldDel.remove();
+  if (state.currentDate) {
+    const del = document.createElement('button');
+    del.id = 'delete-day-btn';
+    del.className = 'small secondary';
+    del.type = 'button';
+    del.textContent = '刪除呢日';
+    del.style.margin = '0 20px 12px';
+    del.style.color = '#ff3b30';
+    del.onclick = () => deleteDay(state.currentDate);
+    tabsEl.insertAdjacentElement('afterend', del);
+  }
   if (!state.currentDate) { list.innerHTML = '<div class="empty">請先加日子</div>'; return; }
   if (dayExpenses.length === 0) { list.innerHTML = '<div class="empty">今日未有記錄</div>'; }
   else {
@@ -414,7 +460,7 @@ function renderExchange() {
   const trip = getCurrentTrip();
   const list = document.getElementById('exchange-list');
   if (trip.exchanges.length === 0) list.innerHTML = '<div class="empty">未有兌換紀錄</div>';
-  else list.innerHTML = trip.exchanges.map(ex => `<div class="card"><div class="card-row"><span>${Number(ex.hkd).toLocaleString()} HKD</span><span>→ ${Number(ex.thb).toLocaleString()} ${trip.currency || 'THB'}</span></div><div class="item-meta">1 ${trip.currency || 'THB'} ≈ ${(ex.hkd/ex.thb).toFixed(4)} HKD</div></div>`).join('');
+  else list.innerHTML = trip.exchanges.map(ex => `<div class="card"><div class="card-row"><span>${Number(ex.hkd).toLocaleString()} HKD</span><span>→ ${Number(ex.thb).toLocaleString()} ${tripCurrency(trip)}</span></div><div class="item-meta">1 ${tripCurrency(trip)} ≈ ${(ex.hkd/ex.thb).toFixed(4)} HKD</div><div style="display:flex; gap:8px; margin-top:10px;"><button class="small secondary" onclick="editExchange('${ex.id}')">修改</button><button class="small secondary" style="color:#ff3b30" onclick="deleteExchange('${ex.id}')">刪除</button></div></div>`).join('');
   const rate = weightedRate(trip);
   const totalLocal = trip.exchanges.reduce((s,e)=>s+Number(e.thb||0),0);
   const totalHKD = trip.exchanges.reduce((s,e)=>s+Number(e.hkd||0),0);
@@ -440,8 +486,17 @@ function renderSummary() {
     html += `<div class="total-row card-row"><span>日總計</span><span>${formatLocal(dayTHB, trip.currency)} ${rate ? formatHKD(dayTHB*rate) : ''}</span></div></div>`;
   });
   const rem = remainingTHB(trip);
-  html += `<div class="card" style="margin-top:20px;"><div class="card-row"><span>總支出</span><span>${formatLocal(grandTHB, trip.currency)} ${rate ? formatHKD(grandTHB*rate) : ''}</span></div><div class="card-row"><span>剩餘</span><span>${formatLocal(rem, trip.currency)} ${rate ? formatHKD(rem*rate) : ''}</span></div></div>`;
-  document.getElementById('summary-content').innerHTML = html || '<div class="empty">未有記錄</div>';
+  const buckets = { Cash: 0, Card: 0, Other: 0 };
+  trip.expenses.forEach(e => {
+    const amt = Number(e.thb || 0);
+    if (e.payment === 'Cash') buckets.Cash += amt;
+    else if (e.payment === 'Card') buckets.Card += amt;
+    else buckets.Other += amt;
+  });
+  html += `<div class="card" style="margin-top:20px;"><div class="card-row"><span>總支出</span><span>${formatLocal(grandTHB, trip.currency)} ${rate ? formatHKD(grandTHB*rate) : ''}</span></div><div class="card-row"><span>剩餘</span><span>${formatLocal(rem, trip.currency)} ${rate ? formatHKD(rem*rate) : ''}</span></div><div class="card-row"><span>剩餘現金（只扣 Cash）</span><span>${formatLocal(cashRemaining(trip), trip.currency)}</span></div></div>`;
+  html += `<div class="card"><div class="section-title" style="font-size:17px;">按付款方式</div><div class="card-row"><span>Cash</span><span>${formatLocal(buckets.Cash, trip.currency)} ${rate ? formatHKD(buckets.Cash*rate) : ''}</span></div><div class="card-row"><span>Card</span><span>${formatLocal(buckets.Card, trip.currency)} ${rate ? formatHKD(buckets.Card*rate) : ''}</span></div><div class="card-row"><span>Other</span><span>${formatLocal(buckets.Other, trip.currency)} ${rate ? formatHKD(buckets.Other*rate) : ''}</span></div></div>`;
+  if (trip.expenses.length === 0) html = '<div class="empty">未有記錄</div>';
+  document.getElementById('summary-content').innerHTML = html;
 }
 function renderTrips() {
   document.getElementById('view-trips').classList.remove('hidden');
@@ -457,19 +512,34 @@ function renderTrips() {
       <div class="item-meta">${t.dates.length} 日 · ${t.expenses.length} 筆記帳 · ${t.currency || 'THB'}</div>
       <div style="display:flex; gap:8px; margin-top:8px;">
         <button class="secondary" style="flex:1" onclick="switchTrip('${t.id}')">選擇</button>
-        <button class="secondary" style="flex:1" onclick="exportCSV()">匯出 CSV</button>
+        <button class="secondary" style="flex:1" onclick="exportCSV('${t.id}')">匯出 CSV</button>
       </div>
     </div>`).join('');
 }
 function editTrip(id) {
   const trip = state.trips.find(t => t.id === id);
   if (!trip) return;
-  const name = prompt('修改行程名稱', trip.name);
-  if (name && name.trim()) {
-    trip.name = name.trim();
+  const currencies = ['THB','JPY','KRW','TWD','CNY','EUR','USD','GBP','SGD','MYR','VND','IDR','PHP','AUD','CAD','CHF','NZD'];
+  const current = tripCurrency(trip);
+  const options = currencies.map(c => `<option value="${c}" ${c === current ? 'selected' : ''}>${c}</option>`).join('');
+  openModal(`
+    <h2>修改行程</h2>
+    <div class="input-group"><label>行程名稱</label><input id="trip-name" value="${esc(trip.name)}"></div>
+    <div class="input-group"><label>當地貨幣</label><select id="trip-currency">${options}</select></div>
+    <div class="item-meta" style="margin-bottom:12px;">改貨幣只會改顯示單位，唔會換算已入嘅金額。</div>
+    <button class="primary" id="save-trip-edit">儲存</button>
+    <button class="secondary" onclick="closeModal()">取消</button>
+  `);
+  document.getElementById('save-trip-edit').onclick = () => {
+    const name = document.getElementById('trip-name').value.trim();
+    const currency = document.getElementById('trip-currency').value;
+    if (!name) return alert('請填行程名稱');
+    trip.name = name;
+    trip.currency = currency;
     save();
+    closeModal();
     render();
-  }
+  };
 }
 function deleteTrip(id) {
   if (state.trips.length <= 1) { alert('至少保留一個行程'); return; }
@@ -483,7 +553,7 @@ function deleteTrip(id) {
 function switchTrip(id) { state.currentTripId = id; state.currentDate = null; save(); render(); }
 function addDay() {
   const trip = getCurrentTrip();
-  let defaultDate = new Date().toISOString().slice(0,10);
+  let defaultDate = todayLocal();
   if (trip.dates.length > 0) {
     const sorted = [...trip.dates].sort();
     defaultDate = nextDay(sorted[sorted.length - 1]);
@@ -518,7 +588,8 @@ function addExpense() {
   openModal(`
     <h2>新增支出</h2>
     <div class="input-group"><label>項目</label><input id="exp-item" placeholder="例如：BTS、午餐"></div>
-    <div class="input-group"><label>THB</label><input id="exp-thb" type="number" inputmode="decimal" placeholder="0"></div>
+    <div class="input-group"><label>${tripCurrency(trip)}</label><input id="exp-thb" type="number" inputmode="decimal" placeholder="0"></div>
+    <div class="input-group"><label>日期</label><input id="exp-date" type="date" value="${state.currentDate}"></div>
     <div class="input-group"><label>時間</label><input id="exp-time" type="time" value="${new Date().toTimeString().slice(0,5)}"></div>
     <div class="input-group"><label>付款方式</label>
       <select id="exp-pay"><option value="Cash">Cash</option><option value="Card">Card</option><option value="Other">Other</option></select>
@@ -534,8 +605,12 @@ function addExpense() {
     const time = document.getElementById('exp-time').value;
     let pay = document.getElementById('exp-pay').value;
     if (pay === 'Other') pay = document.getElementById('exp-other').value.trim() || 'Other';
-    if (!item || !thb) return alert('請填項目同金額');
-    trip.expenses.push({ id: uid(), date: state.currentDate, item, thb, time, payment: pay });
+    const date = document.getElementById('exp-date').value || state.currentDate;
+    if (!item || !validAmount(thb)) return alert('請填項目，金額要大過 0');
+    if (!date) return alert('請選擇日期');
+    if (!trip.dates.includes(date)) trip.dates.push(date);
+    trip.expenses.push({ id: uid(), date, item, thb, time, payment: pay });
+    state.currentDate = date;
     save(); closeModal(); render();
   };
 }
@@ -543,15 +618,15 @@ function addExchange() {
   openModal(`
     <h2>新增兌換</h2>
     <div class="input-group"><label>用咗 HKD</label><input id="ex-hkd" type="number" inputmode="decimal" placeholder="0"></div>
-    <div class="input-group"><label>換到 THB</label><input id="ex-thb" type="number" inputmode="decimal" placeholder="0"></div>
+    <div class="input-group"><label>換到 ${tripCurrency(getCurrentTrip())}</label><input id="ex-thb" type="number" inputmode="decimal" placeholder="0"></div>
     <button class="primary" id="save-ex">儲存</button>
     <button class="secondary" onclick="closeModal()">取消</button>
   `);
   document.getElementById('save-ex').onclick = () => {
     const hkd = parseFloat(document.getElementById('ex-hkd').value);
     const thb = parseFloat(document.getElementById('ex-thb').value);
-    if (!hkd || !thb) return alert('請填金額');
-    getCurrentTrip().exchanges.push({ hkd, thb });
+    if (!validAmount(hkd) || !validAmount(thb)) return alert('金額要大過 0');
+    getCurrentTrip().exchanges.push({ id: uid(), hkd, thb });
     save(); closeModal(); render();
   };
 }
@@ -569,7 +644,8 @@ function editExpense(id) {
   openModal(`
     <h2>修改支出</h2>
     <div class="input-group"><label>項目</label><input id="exp-item" value="${esc(exp.item)}"></div>
-    <div class="input-group"><label>THB</label><input id="exp-thb" type="number" inputmode="decimal" value="${exp.thb}"></div>
+    <div class="input-group"><label>${tripCurrency(trip)}</label><input id="exp-thb" type="number" inputmode="decimal" value="${exp.thb}"></div>
+    <div class="input-group"><label>日期</label><input id="exp-date" type="date" value="${exp.date}"></div>
     <div class="input-group"><label>時間</label><input id="exp-time" type="time" value="${exp.time}"></div>
     <div class="input-group"><label>付款方式</label>
       <select id="exp-pay">
@@ -591,11 +667,16 @@ function editExpense(id) {
     const time = document.getElementById('exp-time').value;
     let pay = document.getElementById('exp-pay').value;
     if (pay === 'Other') pay = document.getElementById('exp-other').value.trim() || 'Other';
-    if (!item || !thb) return alert('請填項目同金額');
+    const date = document.getElementById('exp-date').value || exp.date;
+    if (!item || !validAmount(thb)) return alert('請填項目，金額要大過 0');
+    if (!date) return alert('請選擇日期');
     exp.item = item;
     exp.thb = thb;
     exp.time = time;
     exp.payment = pay;
+    exp.date = date;
+    if (!trip.dates.includes(date)) trip.dates.push(date);
+    state.currentDate = date;
     save();
     closeModal();
     render();
@@ -622,8 +703,18 @@ function newTrip() {
     render();
   };
 }
-function exportCSV() {
-  const trip = getCurrentTrip();
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function exportCSV(id) {
+  const trip = (id && state.trips.find(t => t.id === id)) || getCurrentTrip();
   if (!trip || trip.expenses.length === 0) { alert('未有記帳可匯出'); return; }
   const rate = weightedRate(trip) || 0;
   const currency = trip.currency || 'THB';
@@ -632,13 +723,91 @@ function exportCSV() {
     const hkd = rate ? (e.thb * rate).toFixed(2) : '';
     csv += `"${e.date}","${e.time}","${(e.item||'').replace(/"/g,'""')}",${e.thb},${hkd},"${(e.payment||'').replace(/"/g,'""')}"\n`;
   });
-  const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = (trip.name || 'trip') + '.csv';
-  a.click();
-  URL.revokeObjectURL(url);
+  const blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8;'});
+  downloadBlob(blob, (trip.name || 'trip') + '.csv');
+}
+
+function deleteDay(date) {
+  const trip = getCurrentTrip();
+  if (!trip || !date) return;
+  const count = trip.expenses.filter(e => e.date === date).length;
+  const msg = count ? `刪除 ${formatDateDisplay(date)} 會一齊刪除當日 ${count} 筆記帳。確定？` : `確定刪除 ${formatDateDisplay(date)}？`;
+  if (!confirm(msg)) return;
+  trip.dates = trip.dates.filter(d => d !== date);
+  trip.expenses = trip.expenses.filter(e => e.date !== date);
+  const left = [...new Set(trip.dates)].sort();
+  state.currentDate = left[0] || null;
+  save();
+  render();
+}
+
+function deleteExchange(id) {
+  if (!confirm('確定刪除此筆兌換？')) return;
+  const trip = getCurrentTrip();
+  trip.exchanges = trip.exchanges.filter(ex => ex.id !== id);
+  save();
+  render();
+}
+
+function editExchange(id) {
+  const trip = getCurrentTrip();
+  const ex = trip.exchanges.find(item => item.id === id);
+  if (!ex) return;
+  openModal(`
+    <h2>修改兌換</h2>
+    <div class="input-group"><label>用咗 HKD</label><input id="ex-hkd" type="number" inputmode="decimal" value="${ex.hkd}"></div>
+    <div class="input-group"><label>換到 ${tripCurrency(trip)}</label><input id="ex-thb" type="number" inputmode="decimal" value="${ex.thb}"></div>
+    <button class="primary" id="save-ex">儲存</button>
+    <button class="secondary" onclick="closeModal()">取消</button>
+  `);
+  document.getElementById('save-ex').onclick = () => {
+    const hkd = parseFloat(document.getElementById('ex-hkd').value);
+    const thb = parseFloat(document.getElementById('ex-thb').value);
+    if (!validAmount(hkd) || !validAmount(thb)) return alert('金額要大過 0');
+    ex.hkd = hkd;
+    ex.thb = thb;
+    save();
+    closeModal();
+    render();
+  };
+}
+
+function exportBackup() {
+  const payload = {
+    app: 'Trip Ledger',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    trips: state.trips,
+    currentTripId: state.currentTripId
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  downloadBlob(blob, 'trip-ledger-backup.json');
+}
+
+function importBackupFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || ''));
+      const trips = Array.isArray(data) ? data : data.trips;
+      if (!Array.isArray(trips) || trips.length === 0) throw new Error('empty');
+      trips.forEach(t => {
+        if (!t || typeof t !== 'object' || !t.id) throw new Error('bad trip');
+      });
+      if (!confirm('匯入會取代而家手機入面所有行程同記帳。確定？')) return;
+      state.trips = trips;
+      state.currentTripId = data.currentTripId || trips[0].id;
+      state.currentDate = null;
+      normalizeTrips();
+      save();
+      render();
+      alert('已匯入備份');
+    } catch (e) {
+      alert('備份檔無效，冇改動現有資料');
+    }
+  };
+  reader.readAsText(file);
 }
 
 document.querySelectorAll('.nav-item').forEach(n => {
@@ -654,6 +823,13 @@ document.querySelectorAll('.nav-item').forEach(n => {
 document.getElementById('add-expense-btn').onclick = addExpense;
 document.getElementById('add-exchange-btn').onclick = addExchange;
 document.getElementById('new-trip-btn').onclick = newTrip;
+document.getElementById('export-backup-btn').onclick = exportBackup;
+document.getElementById('import-backup-btn').onclick = () => document.getElementById('import-backup-file').click();
+document.getElementById('import-backup-file').onchange = (e) => {
+  const file = e.target.files && e.target.files[0];
+  importBackupFile(file);
+  e.target.value = '';
+};
 document.getElementById('modal-overlay').onclick = (e) => { if (e.target.id === 'modal-overlay') closeModal(); };
 
 load();
