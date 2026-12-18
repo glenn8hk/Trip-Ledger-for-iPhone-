@@ -223,6 +223,18 @@ button.small { width: auto; padding: 8px 14px; font-size: 14px; }
 
     <div id="view-exchange" class="view hidden">
       <div class="section">
+        <div class="section-title">貨幣計算器</div>
+        <div class="item-meta" style="margin-bottom:12px;">只作快速換算，唔會記帳</div>
+        <div class="input-group">
+          <label id="calc-local-label">THB</label>
+          <input id="calc-local" type="number" inputmode="decimal" placeholder="輸入金額">
+        </div>
+        <div class="card">
+          <div class="card-row"><span>港幣價值</span><span id="calc-hkd">—</span></div>
+          <div class="item-meta" id="calc-rate"></div>
+        </div>
+      </div>
+      <div class="section">
         <div class="section-title">兌換紀錄</div>
         <div id="exchange-list"></div>
         <button class="primary" id="add-exchange-btn" style="margin-top:16px;">新增兌換</button>
@@ -467,6 +479,35 @@ function renderExchange() {
   document.getElementById('avg-rate').textContent = rate ? `1 ${trip.currency || 'THB'} ≈ ${rate.toFixed(4)} HKD` : '—';
   document.getElementById('total-thb').textContent = totalLocal.toLocaleString();
   document.getElementById('total-hkd').textContent = totalHKD.toLocaleString();
+  updateCalculator();
+}
+function updateCalculator() {
+  const trip = getCurrentTrip();
+  const input = document.getElementById('calc-local');
+  const out = document.getElementById('calc-hkd');
+  const rateEl = document.getElementById('calc-rate');
+  const label = document.getElementById('calc-local-label');
+  if (!trip || !input || !out || !rateEl) return;
+  const currency = tripCurrency(trip);
+  if (label) label.textContent = currency;
+  const rate = weightedRate(trip);
+  if (!rate) {
+    out.textContent = '未設定匯率';
+    rateEl.textContent = '請先加入兌換紀錄，先可以用加權平均匯率換算';
+    return;
+  }
+  rateEl.textContent = `用緊加權平均匯率：1 ${currency} ≈ ${rate.toFixed(4)} HKD`;
+  if (input.value === '') {
+    out.textContent = '—';
+    return;
+  }
+  const amount = parseFloat(input.value);
+  if (!Number.isFinite(amount)) {
+    out.textContent = '—';
+    return;
+  }
+  const hkd = amount * rate;
+  out.textContent = hkd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' HKD';
 }
 function renderSummary() {
   document.getElementById('view-summary').classList.remove('hidden');
@@ -822,6 +863,7 @@ document.querySelectorAll('.nav-item').forEach(n => {
 });
 document.getElementById('add-expense-btn').onclick = addExpense;
 document.getElementById('add-exchange-btn').onclick = addExchange;
+document.getElementById('calc-local').addEventListener('input', updateCalculator);
 document.getElementById('new-trip-btn').onclick = newTrip;
 document.getElementById('export-backup-btn').onclick = exportBackup;
 document.getElementById('import-backup-btn').onclick = () => document.getElementById('import-backup-file').click();
